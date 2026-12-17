@@ -9,6 +9,7 @@ const REVIEWER_LABEL = { cursor: 'Cursor', claude: 'Claude', codex: 'Codex' };
 const els = {
   navNew: $('navNew'),
   refresh: $('refresh'),
+  clearAll: $('clearAll'),
   jobList: $('jobList'),
   controlPanel: $('controlPanel'),
   reviewPanel: $('reviewPanel'),
@@ -56,6 +57,18 @@ let jobList = [];
 /** @type {'control' | string} view is control or slice:TICKET:NUMBER */
 let view = 'control';
 let findingsCache = { key: null, data: null };
+/** Full findings payload per slice — keeps switching instant (stale-while-revalidate). */
+/** @type {Map<string, { data: any, at: number }>} */
+const findingsBySlice = new Map();
+/** In-flight findings fetches keyed by slice. */
+/** @type {Map<string, Promise<any|null>>} */
+const findingsFetchInflight = new Map();
+const FINDINGS_FRESH_MS = 25_000;
+/** Worst open finding severity per slice key (`BI-5197:30156`). */
+/** @type {Map<string, { open: number, worst: string|null }>} */
+const sliceStatusCache = new Map();
+/** @type {Set<string>} */
+const sliceStatusFetching = new Set();
 let findingsFilter = 'open';
 /** @type {'all' | string} */
 let reviewerFilter = 'all';
@@ -334,6 +347,7 @@ function updateSelectionUi() {
 }
 
 function renderJobs() {
+  if (els.clearAll) els.clearAll.disabled = jobList.length === 0;
   const groups = groupBySlice(jobList);
   if (!groups.length) {
     els.jobList.innerHTML = `<li class="empty">None</li>`;
@@ -347,6 +361,9 @@ function renderJobs() {
         ? viewForSlice(g.ticketId, g.prNumber)
         : viewForSlice('job', g.jobs[0]?.id);
       const active = view === viewId ? 'active' : '';
+      const statusKey = g.ticketId && g.prNumber != null ? `${g.ticketId}:${g.prNumber}` : null;
+      const status = statusKey ? sliceStatusCache.get(statusKey) : null;
+      const statusCls = railStatusClass(status, g.open);
       const chipSource = g.chipJobs ?? chipJobsForSlice(g.jobs);
       const chips = chipSource
         .map((j) => {
@@ -361,18 +378,22 @@ function renderJobs() {
         })
         .join('');
       const n = chipSource.length;
-      const stats = `${g.phase} · ${g.open} open · ${n} review${n === 1 ? '' : 's'}`;
+      const openCount = typeof status?.open === 'number' ? status.open : g.open;
+      const stats = `${g.phase} · ${openCount} open · ${n} review${n === 1 ? '' : 's'}`;
       const sub = detail ? `${detail} · ${stats}` : stats;
-      const tip = [label, detail, stats].filter(Boolean).join('\n');
+      const tip = [label, detail, stats, status?.worst ? `worst: ${status.worst}` : null].filter(Boolean).join('\n');
+      const running = g.running;
+      const dotCls = running ? 'run' : statusCls;
       return `<li>
-        <button type="button" class="group-btn ${active}" data-slice-view="${escapeHtml(viewId)}" title="${escapeHtml(tip)}">
-          <span class="title"><span class="dot ${phaseDot(g.phase, g.running)}"></span>${escapeHtml(label)}</span>
+        <button type="button" class="group-btn ${active} ${statusCls}" data-slice-view="${escapeHtml(viewId)}" title="${escapeHtml(tip)}">
+          <span class="title"><span class="dot ${dotCls}"></span>${escapeHtml(label)}</span>
           <span class="sub">${escapeHtml(sub)}</span>
           <span class="reviewers">${chips}</span>
         </button>
       </li>`;
     })
     .join('');
+  void prefetchSliceStatuses(groups);
 }
 
 function renderAgentStatus(jobs, v) {
@@ -537,6 +558,148 @@ function fillSlices() {
 function severityOf(body) {
   const m = String(body || '').match(/severity\s*:\s*(\w+)/i);
   return m ? m[1].toLowerCase() : null;
+}
+
+function severityRank(sev) {
+  const s = String(sev || '').toLowerCase();
+  if (s === 'blocker') return 4;
+  if (s === 'high') return 3;
+  if (s === 'medium') return 2;
+  if (s === 'low') return 1;
+  return 0;
+}
+
+/** @param {any[]} findings */
+function statusFromFindings(findings) {
+  let open = 0;
+  let worst = null;
+  let worstRank = 0;
+  for (const f of findings ?? []) {
+    if (f?.resolved) continue;
+    open += 1;
+    const sev = severityOf(f.body);
+    const rank = severityRank(sev);
+    if (rank > worstRank) {
+      worstRank = rank;
+      worst = sev;
+    }
+  }
+  return { open, worst };
+}
+
+/** @param {{ open?: number, worst?: string|null }|null|undefined} status */
+function railStatusClass(status, fallbackOpen = 0) {
+  const open = typeof status?.open === 'number' ? status.open : fallbackOpen;
+  if (!open) return 'status-clean';
+  const w = String(status?.worst || '').toLowerCase();
+  if (w === 'blocker' || w === 'high') return 'status-must';
+  if (w === 'medium' || w === 'low') return 'status-medium';
+  // Open threads but severity unknown yet — treat as must until findings load.
+  return 'status-must';
+}
+
+function rememberSliceStatus(ticketId, prNumber, findings) {
+  if (!ticketId || prNumber == null) return null;
+  const key = `${ticketId}:${prNumber}`;
+  const next = statusFromFindings(findings);
+  const prev = sliceStatusCache.get(key);
+  sliceStatusCache.set(key, next);
+  return !prev || prev.open !== next.open || prev.worst !== next.worst;
+}
+
+function storeFindings(ticketId, prNumber, data) {
+  if (!ticketId || prNumber == null || !data) return;
+  const key = `${ticketId}:${prNumber}`;
+  findingsBySlice.set(key, { data, at: Date.now() });
+  rememberSliceStatus(ticketId, prNumber, data.findings ?? []);
+  if (view === viewForSlice(ticketId, prNumber)) {
+    findingsCache = { key, data };
+  }
+}
+
+function paintFindingsIfActive(ticketId, prNumber, data) {
+  if (view !== viewForSlice(ticketId, prNumber) || !data) return;
+  findingsCache = { key: `${ticketId}:${prNumber}`, data };
+  renderFindings(data);
+  if (typeof data.open === 'number') els.open.textContent = String(data.open);
+  for (const p of data.projects ?? []) {
+    const job = jobList.find((j) => j.id === p.jobId);
+    if (job && typeof p.openThreads === 'number') job.openThreads = p.openThreads;
+  }
+  if (
+    findingsFilter === 'open'
+    && data.findings?.length
+    && !data.findings.some((f) => !f.resolved)
+  ) {
+    findingsFilter = 'all';
+    document.querySelectorAll('.filt').forEach((b) => {
+      const on = b.dataset.filt === 'all';
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    renderFindings(data);
+  }
+}
+
+async function fetchSliceFindings(ticketId, prNumber, { force = false } = {}) {
+  const key = `${ticketId}:${prNumber}`;
+  if (!force && findingsFetchInflight.has(key)) return findingsFetchInflight.get(key);
+  const req = (async () => {
+    try {
+      const qs = new URLSearchParams({
+        ticket: String(ticketId),
+        number: String(prNumber),
+      });
+      if (force) qs.set('force', '1');
+      const res = await fetch(`/api/slice/findings?${qs}`);
+      if (!res.ok) return null;
+      const data = await res.json();
+      storeFindings(ticketId, prNumber, data);
+      return data;
+    } catch {
+      return null;
+    } finally {
+      findingsFetchInflight.delete(key);
+    }
+  })();
+  findingsFetchInflight.set(key, req);
+  return req;
+}
+
+async function prefetchSliceStatuses(groups) {
+  const targets = (groups ?? [])
+    .filter((g) => g?.ticketId && g.prNumber != null)
+    .map((g) => {
+      const key = `${g.ticketId}:${g.prNumber}`;
+      const cached = findingsBySlice.get(key);
+      const status = sliceStatusCache.get(key);
+      const fresh = cached && Date.now() - cached.at < FINDINGS_FRESH_MS;
+      const openMismatch = status && typeof g.open === 'number' && status.open !== g.open;
+      return {
+        key,
+        ticketId: g.ticketId,
+        prNumber: g.prNumber,
+        needsFetch: !fresh || openMismatch,
+      };
+    })
+    .filter((t) => t.needsFetch);
+  if (!targets.length) return;
+  let changed = false;
+  await Promise.all(targets.map(async ({ key, ticketId, prNumber }) => {
+    if (sliceStatusFetching.has(key)) return;
+    sliceStatusFetching.add(key);
+    try {
+      const before = sliceStatusCache.get(key);
+      const data = await fetchSliceFindings(ticketId, prNumber);
+      if (!data) return;
+      const after = sliceStatusCache.get(key);
+      if (!before || before.open !== after?.open || before.worst !== after?.worst) changed = true;
+      paintFindingsIfActive(ticketId, prNumber, data);
+    } finally {
+      sliceStatusFetching.delete(key);
+    }
+  }));
+  if (changed) renderJobs();
 }
 
 const FINDING_SECTIONS = [
@@ -758,12 +921,17 @@ function renderReview() {
     .map((h) => `<li><span class="kind">${escapeHtml(h.kind)}</span><div><b>${escapeHtml(REVIEWER_LABEL[h.reviewer] || h.reviewer || '')}</b> ${escapeHtml(h.message)}</div></li>`)
     .join('');
 
-  void loadSliceFindings(v.ticketId, v.prNumber);
+  // Instant paint from cache; background refresh only when stale.
+  void loadSliceFindings(v.ticketId, v.prNumber, { soft: true });
 }
 
 function renderFindings(data) {
   if (!data || !data.findings?.length) {
-    els.findings.innerHTML = `<li class="empty">No findings yet. If a review is still running — wait or press ↻.</li>`;
+    const running = jobsInView().some((j) => j.running);
+    const emptyMsg = running
+      ? 'No findings yet — review still running. Wait or press ↻.'
+      : 'No findings — reviewers finished clean (nothing posted). Re-run for another pass, or press ↻.';
+    els.findings.innerHTML = `<li class="empty">${emptyMsg}</li>`;
     els.findingsCount.textContent = '';
     renderReviewerFilters(data);
     return;
@@ -819,42 +987,38 @@ function renderFindings(data) {
   updateSelectionUi();
 }
 
-async function loadSliceFindings(ticketId, prNumber) {
+/**
+ * @param {string} ticketId
+ * @param {number|string} prNumber
+ * @param {{ soft?: boolean, force?: boolean }} [opts]
+ *   soft — paint cache immediately; skip network if still fresh
+ *   force — bypass client + server cache (↻ button)
+ */
+async function loadSliceFindings(ticketId, prNumber, { soft = false, force = false } = {}) {
   const key = `${ticketId}:${prNumber}`;
-  try {
-    const res = await fetch(`/api/slice/findings?ticket=${encodeURIComponent(ticketId)}&number=${encodeURIComponent(prNumber)}`);
-    if (!res.ok) {
-      if (view === viewForSlice(ticketId, prNumber)) renderFindings(null);
-      return;
-    }
-    const data = await res.json();
-    findingsCache = { key, data };
-    if (view === viewForSlice(ticketId, prNumber)) {
-      renderFindings(data);
-      if (typeof data.open === 'number') {
-        els.open.textContent = String(data.open);
-        for (const p of data.projects ?? []) {
-          const job = jobList.find((j) => j.id === p.jobId);
-          if (job && typeof p.openThreads === 'number') job.openThreads = p.openThreads;
-        }
-        renderJobs();
-      }
-      if (
-        findingsFilter === 'open'
-        && data.findings?.length
-        && !data.findings.some((f) => !f.resolved)
-      ) {
-        findingsFilter = 'all';
-        document.querySelectorAll('.filt').forEach((b) => {
-          const on = b.dataset.filt === 'all';
-          b.classList.toggle('active', on);
-          b.setAttribute('aria-selected', on ? 'true' : 'false');
-        });
-        renderFindings(data);
-      }
-    }
-  } catch {
-    if (view === viewForSlice(ticketId, prNumber)) renderFindings(null);
+  const cached = findingsBySlice.get(key);
+  const active = () => view === viewForSlice(ticketId, prNumber);
+
+  if (cached && active()) {
+    paintFindingsIfActive(ticketId, prNumber, cached.data);
+  } else if (!cached && active()) {
+    els.findings.innerHTML = `<li class="empty">Loading findings…</li>`;
+    els.findingsCount.textContent = '';
+  }
+
+  const fresh = cached && !force && Date.now() - cached.at < FINDINGS_FRESH_MS;
+  if (soft && fresh) return;
+
+  const before = sliceStatusCache.get(key);
+  const data = await fetchSliceFindings(ticketId, prNumber, { force });
+  if (!data) {
+    if (!cached && active()) renderFindings(null);
+    return;
+  }
+  paintFindingsIfActive(ticketId, prNumber, data);
+  const after = sliceStatusCache.get(key);
+  if (!before || before.open !== after?.open || before.worst !== after?.worst) {
+    renderJobs();
   }
 }
 
@@ -914,9 +1078,18 @@ els.ticket.addEventListener('change', fillSlices);
 els.slice.addEventListener('change', paintSliceMeta);
 els.reviewer.addEventListener('change', updateStartEnabled);
 els.refresh.addEventListener('click', () => void loadTickets());
+els.clearAll?.addEventListener('click', async () => {
+  if (!jobList.length) return;
+  const n = jobList.length;
+  if (!confirm(`Stop and remove ${n} review${n === 1 ? '' : 's'}?`)) return;
+  const res = await fetch('/api/jobs', { method: 'DELETE' });
+  const data = await res.json().catch(() => ({}));
+  applyJobs(data.jobs ?? []);
+  showView('control');
+});
 els.refreshFindings.addEventListener('click', () => {
   const v = parseView();
-  if (v) void loadSliceFindings(v.ticketId, v.prNumber);
+  if (v) void loadSliceFindings(v.ticketId, v.prNumber, { force: true });
 });
 
 document.querySelectorAll('.filt').forEach((btn) => {
@@ -1253,5 +1426,10 @@ es.onerror = () => {
 
 setInterval(() => {
   const v = parseView();
-  if (v) void loadSliceFindings(v.ticketId, v.prNumber);
-}, 5000);
+  if (!v) return;
+  const jobs = jobsInView();
+  // Poll only while a review is still running; otherwise cache + soft refresh on switch is enough.
+  if (jobs.some((j) => j.running)) {
+    void loadSliceFindings(v.ticketId, v.prNumber, { soft: true });
+  }
+}, 12_000);
