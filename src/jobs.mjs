@@ -510,7 +510,7 @@ function formatSkippedMessage(skipped, createdCount) {
     .map((s) => REVIEWER_LABEL[s.reviewer] ?? s.reviewer)
     .join(', ');
   if (createdCount === 0) {
-    return `Вже є: ${names} — використай Re-run`;
+    return `Already running: ${names} — use Re-run`;
   }
-  return `Вже є: ${names} — використай Re-run (нові запущені)`;
+  return `Already running: ${names} — use Re-run (new reviews started)`;
 }

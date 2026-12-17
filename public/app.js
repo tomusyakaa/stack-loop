@@ -336,7 +336,7 @@ function updateSelectionUi() {
 function renderJobs() {
   const groups = groupBySlice(jobList);
   if (!groups.length) {
-    els.jobList.innerHTML = `<li class="empty">Немає</li>`;
+    els.jobList.innerHTML = `<li class="empty">None</li>`;
     return;
   }
   els.jobList.innerHTML = groups
@@ -763,7 +763,7 @@ function renderReview() {
 
 function renderFindings(data) {
   if (!data || !data.findings?.length) {
-    els.findings.innerHTML = `<li class="empty">Поки немає findings. Якщо рев’ю ще біжить — зачекай або натисни ↻.</li>`;
+    els.findings.innerHTML = `<li class="empty">No findings yet. If a review is still running — wait or press ↻.</li>`;
     els.findingsCount.textContent = '';
     renderReviewerFilters(data);
     return;
@@ -781,7 +781,7 @@ function renderFindings(data) {
   els.findingsCount.textContent = `${openAll} open · ${data.findings.length} total`;
 
   if (!shown.length) {
-    els.findings.innerHTML = `<li class="empty">Немає findings для цього фільтра.</li>`;
+    els.findings.innerHTML = `<li class="empty">No findings for this filter.</li>`;
     return;
   }
 
@@ -1090,7 +1090,7 @@ els.start.addEventListener('click', async () => {
     const skipped = Array.isArray(snap.skipped) ? snap.skipped : [];
     const skipMsg = snap.message
       || (skipped.length
-        ? `Вже є: ${skipped.map((x) => REVIEWER_LABEL[x.reviewer] || x.reviewer).join(', ')} — використай Re-run`
+        ? `Already running: ${skipped.map((x) => REVIEWER_LABEL[x.reviewer] || x.reviewer).join(', ')} — use Re-run`
         : '');
 
     if (Array.isArray(snap.jobs) && snap.jobs.length) {

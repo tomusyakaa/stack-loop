@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="uk">
+<html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -30,16 +30,16 @@
           <section class="panel pickers">
             <p id="ticketsWarning" class="muted" hidden></p>
             <div class="picker">
-              <label for="ticketFilter">Тікет</label>
+              <label for="ticketFilter">Ticket</label>
               <input id="ticketFilter" type="search" placeholder="5173" autocomplete="off" />
               <select id="ticket" size="7"></select>
             </div>
             <div class="picker">
-              <label for="slice">Слайс</label>
+              <label for="slice">Slice</label>
               <select id="slice" size="7" disabled></select>
             </div>
             <div class="picker">
-              <span class="picker-label">Рев’юери</span>
+              <span class="picker-label">Reviewers</span>
               <div id="reviewer" class="reviewer-multi" role="group" aria-label="Reviewers">
                 <label class="check"><input type="checkbox" value="cursor" checked /> Cursor</label>
                 <label class="check"><input type="checkbox" value="claude" /> Claude</label>
@@ -50,7 +50,7 @@
 
           <section id="sliceBlock" class="panel" hidden>
             <p id="sliceMeta" class="slice-meta"></p>
-            <label for="rules">Правила</label>
+            <label for="rules">Rules</label>
             <textarea id="rules" rows="4" spellcheck="false"></textarea>
             <div class="slice-actions">
               <button id="start" type="button" disabled>Start reviews</button>
