@@ -12,7 +12,7 @@ Lives **outside** the Tools repo. Runs as a macOS LaunchAgent on **http://127.0.
 4. **Start** — agents run review-only (no file edits, no git mutations)
 5. **Findings** — show in Stack Loop tabs + Local Review; you own all fixes
 
-![How Stack Loop works](docs/how-it-works.gif)
+![How Stack Loop works — actual UI](docs/how-it-works.gif)
 
 ## Run (LaunchAgent — survives quitting Cursor/Grok)
 
