@@ -53,6 +53,7 @@ Scope discipline (mandatory — especially Codex):
 - No full test suite. No skill rabbit holes.
 - Review by reading the commit diffs + the changed files + direct callers/callees needed to judge logic. Stop there.
 - Do NOT load agent skills, skill catalogs, coding-standards wiki dumps, graphify, or whole AGENTS.md / standards trees "for orientation".
+- Shell searches: prefer simple rg/git grep patterns. No nested quotes/backticks inside \`zsh -lc\` (SQL table names like \`grc_reports\` break quoting). Use plain unquoted names: \`rg -n 'CREATE TABLE .grc_report_runs' file.sql\` or \`rg -n grc_report_runs file.sql\`.
 
 Process rules:
 1. Run \`npx local-review guide\` once and follow it for the Local Review HTTP API.

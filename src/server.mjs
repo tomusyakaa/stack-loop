@@ -33,6 +33,10 @@ function readBody(req) {
 
 export function createServer({ jobs, fixes, config }) {
   const clients = new Set();
+  /** Short TTL cache so switching slices / rail prefetch does not re-scan Local Review every time. */
+  /** @type {Map<string, { at: number, payload: any }>} */
+  const sliceFindingsCache = new Map();
+  const SLICE_FINDINGS_TTL_MS = 20_000;
 
   const broadcast = (payload) => {
     const data = `data: ${JSON.stringify(payload)}\n\n`;
@@ -175,50 +179,126 @@ export function createServer({ jobs, fixes, config }) {
           res.writeHead(400).end(JSON.stringify({ error: 'ticket and number required' }));
           return;
         }
+        const force = url.searchParams.get('force') === '1';
+        const cacheKey = `${String(ticket).toUpperCase()}:${Number(number)}`;
+        const cached = sliceFindingsCache.get(cacheKey);
+        if (!force && cached && Date.now() - cached.at < SLICE_FINDINGS_TTL_MS) {
+          return json(res, cached.payload);
+        }
+
         const sliceJobs = jobs.listForSlice(ticket, number);
         const { LocalReviewClient } = await import('./local-review.mjs');
         const lr = new LocalReviewClient(config.localReviewUrl);
         const findings = [];
         const projects = [];
-        for (const snap of sliceJobs) {
-          if (!snap.project) continue;
-          projects.push({
+        const seen = new Set();
+        const shas = new Set();
+        const branches = new Set();
+        const jobSlugs = [];
+
+        const perJob = await Promise.all(sliceJobs.map(async (snap) => {
+          if (snap.branch) branches.add(String(snap.branch));
+          if (!snap.project) {
+            return { snap, projectMeta: null, fp: null, data: null };
+          }
+          jobSlugs.push(snap.project);
+          const projectMeta = {
             jobId: snap.id,
             reviewer: snap.reviewer,
             project: snap.project,
             phase: snap.phase,
             running: snap.running,
             openThreads: snap.openThreads,
-          });
-          try {
-            const data = await lr.listFindings(snap.project);
-            if (typeof data.open === 'number') {
-              const orch = jobs.get(snap.id);
-              if (orch && data.open !== snap.openThreads) {
-                orch.applyMeta({ openThreads: data.open });
-              }
+          };
+          const [fp, data] = await Promise.all([
+            lr.projectFingerprints(snap.project).catch(() => null),
+            lr.listFindings(snap.project, { snippets: false }).catch(() => null),
+          ]);
+          return { snap, projectMeta, fp, data };
+        }));
+
+        for (const row of perJob) {
+          if (row.projectMeta) projects.push(row.projectMeta);
+          if (row.fp) {
+            for (const s of row.fp.shas) shas.add(s);
+            for (const b of row.fp.branches) branches.add(b);
+          }
+          if (!row.data) continue;
+          if (typeof row.data.open === 'number') {
+            const orch = jobs.get(row.snap.id);
+            if (orch && row.data.open !== row.snap.openThreads) {
+              orch.applyMeta({ openThreads: row.data.open });
+              if (row.projectMeta) row.projectMeta.openThreads = row.data.open;
             }
-            for (const f of data.findings ?? []) {
-              findings.push({
-                ...f,
-                reviewer: snap.reviewer,
-                jobId: snap.id,
-                project: snap.project,
-              });
-            }
-          } catch {
-            /* skip broken project */
+          }
+          for (const f of row.data.findings ?? []) {
+            const key = `${f.commitSha ?? ''}|${f.id ?? ''}|${f.path ?? ''}|${f.line ?? ''}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            findings.push({
+              ...f,
+              reviewer: row.snap.reviewer,
+              jobId: row.snap.id,
+              project: row.snap.project,
+            });
           }
         }
+
+        // Orphan / dismissed LR projects: same ticket + shared SHA or branch.
+        // Clear dismisses old slugs from jobs but leaves threads on disk —
+        // without this join the UI shows 0 while Local Review still has findings.
+        let relatedProjects = [];
+        try {
+          const related = await lr.listRelatedFindings({
+            ticketId: ticket,
+            shas,
+            branches,
+            excludeSlugs: jobSlugs,
+          });
+          relatedProjects = related.relatedProjects ?? [];
+          for (const f of related.findings ?? []) {
+            const key = `${f.commitSha ?? ''}|${f.id ?? ''}|${f.path ?? ''}|${f.line ?? ''}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            findings.push({
+              ...f,
+              reviewer: f.reviewer ?? f.author ?? 'orphan',
+              jobId: null,
+              project: f.project,
+              orphan: true,
+            });
+          }
+          // Surface orphan open count on a live job for this slice so badges update.
+          const orphanOpen = (related.findings ?? []).filter((f) => !f.resolved).length;
+          if (orphanOpen > 0 && sliceJobs.length) {
+            const primary = sliceJobs.find((s) => s.running) ?? sliceJobs[0];
+            const orch = primary ? jobs.get(primary.id) : null;
+            if (orch) {
+              const snap = orch.snapshot();
+              const next = Math.max(Number(snap.openThreads) || 0, orphanOpen);
+              if (next !== snap.openThreads) {
+                orch.applyMeta({ openThreads: next });
+              }
+              const proj = projects.find((p) => p.jobId === primary.id);
+              if (proj) proj.openThreads = next;
+            }
+          }
+        } catch {
+          /* related scan best-effort */
+        }
+
         findings.sort((a, b) => Number(a.resolved) - Number(b.resolved));
-        return json(res, {
+        const payload = {
           ticket,
           number: Number(number),
           projects,
+          relatedProjects,
           open: findings.filter((f) => !f.resolved).length,
           total: findings.length,
           findings,
-        });
+        };
+        sliceFindingsCache.set(cacheKey, { at: Date.now(), payload });
+        return json(res, payload);
       }
 
       const findingsMatch = url.pathname.match(/^\/api\/jobs\/([^/]+)\/findings$/);

@@ -265,7 +265,8 @@ export class JobManager extends EventEmitter {
     const n = this.jobs.size;
     for (const orch of [...this.jobs.values()]) {
       const snap = orch.snapshot();
-      if (snap.running) orch.stop();
+      // Always stop first so active reviewers (review/bootstrapping/running) are killed.
+      orch.stop();
       if (snap.project) this.#dismiss(snap.project);
     }
     this.jobs.clear();
@@ -390,27 +391,116 @@ export class JobManager extends EventEmitter {
       return;
     }
     const projects = payload.projects ?? [];
+
+    // Live jobs: ticket → PR → branches (for remapping fake/orphan PR slugs).
+    /** @type {Map<string, { prNumber: number, branches: Set<string>, jobIds: string[] }[]>} */
+    const liveByTicket = new Map();
+    for (const snap of this.list()) {
+      if (!snap?.ticketId || snap.prNumber == null) continue;
+      const ticket = String(snap.ticketId).toUpperCase();
+      const list = liveByTicket.get(ticket) ?? [];
+      let row = list.find((r) => r.prNumber === Number(snap.prNumber));
+      if (!row) {
+        row = { prNumber: Number(snap.prNumber), branches: new Set(), jobIds: [] };
+        list.push(row);
+      }
+      row.jobIds.push(snap.id);
+      if (snap.branch) row.branches.add(String(snap.branch));
+      liveByTicket.set(ticket, list);
+    }
+
     for (const p of projects) {
       const slug = p.slug;
       if (!slug) continue;
-      if (this.#dismissed.has(slug)) continue;
       // Stack Loop slugs: BI-5173-pr-30122-aba6e8a8
       const m = String(slug).match(/^([A-Za-z]+-\d+)-pr-(\d+)-([a-f0-9]{6,12})$/i);
       if (!m) continue;
-      const [, ticketId, prNumber, jobId] = m;
+      const [, ticketIdRaw, prNumberRaw, jobId] = m;
+      const ticketId = ticketIdRaw.toUpperCase();
+      let prNumber = Number(prNumberRaw);
+
+      // Orphan / dismissed slug with open threads: remap fake PR# to a live
+      // job on the same ticket when the LR project branch matches.
+      const unresolved = typeof p.unresolved === 'number' ? p.unresolved : 0;
+      if (this.#dismissed.has(slug)) {
+        if (unresolved <= 0) continue;
+        try {
+          const fp = await lr.projectFingerprints(slug);
+          for (const b of fp.branches) {
+            const rows = liveByTicket.get(ticketId) ?? [];
+            const hit = rows.find((r) => r.branches.has(b));
+            if (hit) {
+              prNumber = hit.prNumber;
+              // Undismiss so findings stay visible across restarts.
+              this.#dismissed.delete(slug);
+              break;
+            }
+          }
+        } catch {
+          continue;
+        }
+        // No live slice to attach to — skip (findings API still joins by SHA).
+        const rows = liveByTicket.get(ticketId) ?? [];
+        if (!rows.some((r) => r.prNumber === prNumber)) continue;
+        // Bump openThreads on a matching live job; do not create a phantom job.
+        const hit = rows.find((r) => r.prNumber === prNumber);
+        if (hit?.jobIds?.length) {
+          const orch = this.jobs.get(hit.jobIds[0]);
+          if (orch) {
+            const snap = orch.snapshot();
+            const next = Math.max(Number(snap.openThreads) || 0, unresolved);
+            if (next !== snap.openThreads) {
+              orch.applyMeta({
+                openThreads: next,
+                lastActivity: `orphan LR ${slug}: ${unresolved} open`,
+              });
+            }
+          }
+        }
+        continue;
+      }
+
       if (this.jobs.has(jobId)) {
         const existing = this.jobs.get(jobId);
         const snap = existing.snapshot();
         if (!snap.project) {
           existing.applyMeta({
             project: slug,
-            ticketId: ticketId.toUpperCase(),
-            prNumber: Number(prNumber),
+            ticketId,
+            prNumber,
             openThreads: typeof p.unresolved === 'number' ? p.unresolved : snap.openThreads,
             sliceLabel: p.title ?? snap.sliceLabel,
           });
         } else if (typeof p.unresolved === 'number' && snap.openThreads !== p.unresolved) {
           existing.applyMeta({ openThreads: p.unresolved });
+        }
+        continue;
+      }
+
+      // Never create a phantom job whose slug PR# is not a live GitHub PR for
+      // this ticket when real slice jobs already exist — remap by branch or skip
+      // (findings API still joins orphans by SHA/branch).
+      const liveRows = liveByTicket.get(ticketId) ?? [];
+      const prKnown = liveRows.some((r) => r.prNumber === prNumber);
+      if (liveRows.length && !prKnown) {
+        try {
+          const fp = await lr.projectFingerprints(slug);
+          const hit = liveRows.find((r) => fp.branches.some((b) => r.branches.has(b)));
+          if (hit?.jobIds?.length && unresolved > 0) {
+            const orch = this.jobs.get(hit.jobIds[0]);
+            if (orch) {
+              const snap = orch.snapshot();
+              const next = Math.max(Number(snap.openThreads) || 0, unresolved);
+              if (next !== snap.openThreads) {
+                orch.applyMeta({
+                  openThreads: next,
+                  lastActivity: `orphan LR ${slug}: ${unresolved} open`,
+                });
+              }
+            }
+          }
+        } catch {
+          /* skip */
         }
         continue;
       }
@@ -423,8 +513,8 @@ export class JobManager extends EventEmitter {
         maxRounds: this.config.maxRounds ?? 8,
         reviewer: this.config.defaultReviewer ?? 'cursor',
         project: slug,
-        ticketId: ticketId.toUpperCase(),
-        prNumber: Number(prNumber),
+        ticketId,
+        prNumber,
         sliceLabel: p.title ?? null,
         openThreads: typeof p.unresolved === 'number' ? p.unresolved : null,
         running: false,

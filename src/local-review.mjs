@@ -112,12 +112,16 @@ export class LocalReviewClient {
 
   /**
    * Flatten all review threads for a project (for the Stack Loop UI).
+   * @param {string} slug
+   * @param {{ snippets?: boolean }} [opts] — git snippets are expensive; off by default
    */
-  async listFindings(slug) {
+  async listFindings(slug, { snippets = false } = {}) {
     const project = await this.getProject(slug);
     const repos = project.repos ?? project.project?.repos ?? [];
     const findings = [];
 
+    /** @type {Promise<void>[]} */
+    const commitJobs = [];
     for (const repo of repos) {
       const name = repo.name ?? repo.slug;
       const repoPath = repo.path ?? null;
@@ -125,36 +129,39 @@ export class LocalReviewClient {
         if (commit.status === 'merged') continue;
         const sha = commit.sha ?? commit.full ?? commit.id;
         if (!sha) continue;
-        const review = await this.#getReview(slug, name, sha);
-        for (const t of review.threads ?? []) {
-          if (t.publish === true) continue;
-          const comments = t.comments ?? [];
-          // Prefer the original review comment, not the later "Fixed in …" reply
-          const reviewComment = comments.find((c) => {
-            const a = String(c.author ?? '').toLowerCase();
-            return a && a !== 'author' && a !== 'human';
-          }) ?? comments[0] ?? {};
-          const last = comments[comments.length - 1] ?? {};
-          const path = t.path ?? null;
-          const line = t.line ?? null;
-          findings.push({
-            id: t.id,
-            repo: name,
-            commit: commit.short ?? String(sha).slice(0, 7),
-            commitSha: sha,
-            commitTitle: commit.title ?? commit.subject ?? '',
-            path,
-            line,
-            resolved: t.resolved === true,
-            author: reviewComment.author ?? null,
-            body: reviewComment.body ?? '',
-            reply: last !== reviewComment ? (last.body ?? null) : null,
-            comments: comments.length,
-            snippet: this.#snippetAt(repoPath, sha, path, line),
-          });
-        }
+        commitJobs.push((async () => {
+          const review = await this.#getReview(slug, name, sha);
+          for (const t of review.threads ?? []) {
+            if (t.publish === true) continue;
+            const comments = t.comments ?? [];
+            // Prefer the original review comment, not the later "Fixed in …" reply
+            const reviewComment = comments.find((c) => {
+              const a = String(c.author ?? '').toLowerCase();
+              return a && a !== 'author' && a !== 'human';
+            }) ?? comments[0] ?? {};
+            const last = comments[comments.length - 1] ?? {};
+            const path = t.path ?? null;
+            const line = t.line ?? null;
+            findings.push({
+              id: t.id,
+              repo: name,
+              commit: commit.short ?? String(sha).slice(0, 7),
+              commitSha: sha,
+              commitTitle: commit.title ?? commit.subject ?? '',
+              path,
+              line,
+              resolved: t.resolved === true,
+              author: reviewComment.author ?? null,
+              body: reviewComment.body ?? '',
+              reply: last !== reviewComment ? (last.body ?? null) : null,
+              comments: comments.length,
+              snippet: snippets ? this.#snippetAt(repoPath, sha, path, line) : null,
+            });
+          }
+        })());
       }
     }
+    await Promise.all(commitJobs);
 
     findings.sort((a, b) => Number(a.resolved) - Number(b.resolved));
     return {
@@ -163,6 +170,131 @@ export class LocalReviewClient {
       open: findings.filter((f) => !f.resolved).length,
       total: findings.length,
       findings,
+    };
+  }
+
+  /**
+   * Commit SHAs + branch names for a Local Review project (for orphan join).
+   * @returns {Promise<{ shas: string[], branches: string[] }>}
+   */
+  async projectFingerprints(slug) {
+    const project = await this.getProject(slug);
+    const repos = project.repos ?? project.project?.repos ?? [];
+    const shas = [];
+    const branches = [];
+    for (const repo of repos) {
+      if (repo.branch) branches.push(String(repo.branch));
+      if (repo.end && !branches.includes(String(repo.end))) branches.push(String(repo.end));
+      for (const commit of repo.commits ?? []) {
+        const sha = commit.sha ?? commit.full ?? commit.id;
+        if (sha) shas.push(String(sha));
+        const br = commit.branch?.name ?? commit.branch;
+        if (br && !branches.includes(String(br))) branches.push(String(br));
+      }
+    }
+    return { shas, branches };
+  }
+
+  /**
+   * Findings on OTHER Local Review projects for the same ticket that share
+   * commit SHAs or branch names with the active slice — e.g. after Clear
+   * dismissed old slugs while threads remain on disk.
+   *
+   * @param {{
+   *   ticketId: string,
+   *   shas?: Iterable<string>,
+   *   branches?: Iterable<string>,
+   *   excludeSlugs?: Iterable<string>,
+   * }} opts
+   */
+  async listRelatedFindings({
+    ticketId,
+    shas = [],
+    branches = [],
+    excludeSlugs = [],
+  }) {
+    const ticket = String(ticketId ?? '').toUpperCase();
+    if (!ticket) {
+      return { findings: [], relatedProjects: [] };
+    }
+    const shaSet = new Set([...shas].map(String).filter(Boolean));
+    const branchSet = new Set([...branches].map(String).filter(Boolean));
+    const exclude = new Set([...excludeSlugs].map(String));
+    if (!shaSet.size && !branchSet.size) {
+      return { findings: [], relatedProjects: [] };
+    }
+
+    let payload;
+    try {
+      payload = await this.listProjects();
+    } catch {
+      return { findings: [], relatedProjects: [] };
+    }
+
+    const prefix = `${ticket}-`;
+    const candidates = (payload.projects ?? []).filter((p) => {
+      const slug = String(p?.slug ?? '');
+      if (!slug || exclude.has(slug)) return false;
+      return slug.toUpperCase().startsWith(prefix);
+    });
+
+    const batches = await Promise.all(candidates.map(async (p) => {
+      const slug = p.slug;
+      let fp;
+      try {
+        fp = await this.projectFingerprints(slug);
+      } catch {
+        return null;
+      }
+      const shaHit = fp.shas.some((s) => shaSet.has(s));
+      const branchHit = fp.branches.some((b) => branchSet.has(b));
+      if (!shaHit && !branchHit) return null;
+
+      let data;
+      try {
+        data = await this.listFindings(slug, { snippets: false });
+      } catch {
+        return null;
+      }
+      if (!data.findings?.length) return null;
+
+      return {
+        related: {
+          project: slug,
+          title: p.title ?? null,
+          open: data.open,
+          total: data.total,
+          url: data.url,
+        },
+        findings: data.findings.map((f) => ({
+          ...f,
+          project: slug,
+          orphan: true,
+          reviewer: f.author ?? null,
+        })),
+      };
+    }));
+
+    const findings = [];
+    const relatedProjects = [];
+    const seenThread = new Set();
+    for (const batch of batches) {
+      if (!batch) continue;
+      relatedProjects.push(batch.related);
+      for (const f of batch.findings) {
+        const key = `${f.commitSha ?? ''}|${f.id ?? ''}|${f.path ?? ''}|${f.line ?? ''}`;
+        if (seenThread.has(key)) continue;
+        seenThread.add(key);
+        findings.push(f);
+      }
+    }
+
+    findings.sort((a, b) => Number(a.resolved) - Number(b.resolved));
+    return {
+      findings,
+      relatedProjects,
+      open: findings.filter((f) => !f.resolved).length,
+      total: findings.length,
     };
   }
 }
