@@ -1,0 +1,17 @@
+{
+  "name": "stack-loop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Local hands-free stacked-PR review/fix orchestrator with a dashboard UI",
+  "bin": {
+    "stack-loop": "./bin/stack-loop.mjs"
+  },
+  "scripts": {
+    "start": "node ./bin/stack-loop.mjs",
+    "ui": "node ./bin/stack-loop.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

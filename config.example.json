@@ -1,0 +1,36 @@
+{
+  "uiPort": 5630,
+  "localReviewUrl": "http://127.0.0.1:5622",
+  "localReviewHome": null,
+  "project": null,
+  "repoPath": "/Users/tomusiakanton/work/Tools",
+  "repoName": "Tools",
+  "note": "REVIEW ONLY \u2014 Fix disabled. Codex default workspace-write+network so curl to Local Review works; prompts forbid edits/git. Optional codex.sandbox=permission-profile|read-only-network for FS read-only + network.",
+  "maxRounds": 8,
+  "pollMs": 4000,
+  "phaseTimeoutMs": 1200000,
+  "silentTimeoutMs": 600000,
+  "reviewRetries": 1,
+  "parallelStaggerMs": 2500,
+  "defaultReviewer": "cursor",
+  "defaultRules": "architecture & domain logic first\nlogic is correct\nNo full test suite. No skill rabbit holes. GitHub CI owns phpstan/phpunit/ecs.",
+  "codex": {
+    "bin": "codex",
+    "model": null,
+    "sandbox": "workspace-write",
+    "networkForLocalReview": true,
+    "fullAuto": false
+  },
+  "cursor": {
+    "bin": "agent",
+    "model": null,
+    "reviewMode": "ask"
+  },
+  "claude": {
+    "bin": "claude",
+    "model": null,
+    "effort": null,
+    "permissionMode": "plan"
+  },
+  "autoStartLocalReview": true
+}

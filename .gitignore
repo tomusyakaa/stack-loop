@@ -1,0 +1,28 @@
+# Dependencies
+node_modules/
+
+# Local runtime / secrets
+.state/
+.worktrees/
+config.json
+
+# Logs
+logs/
+*.log
+
+# OS junk
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Editor / tooling
+.idea/
+.vscode/
+*.swp
+*~
+
+# Temp GIF build artifacts (keep final gif)
+docs/frames/
+
+# Generated knowledge graph
+graphify-out/
