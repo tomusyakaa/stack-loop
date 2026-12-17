@@ -59,10 +59,15 @@ async function ensureLocalReview(localReviewUrl, autoStart) {
     throw new Error(`Local Review not running at ${localReviewUrl}`);
   }
 
-  const child = spawn('npx', ['--yes', 'local-review'], {
+  // Absolute npx — launchd PATH is often /usr/bin:/bin only; bare 'npx' → ENOENT crash.
+  const npxBin = process.env.NPX_BIN || '/opt/homebrew/bin/npx';
+  const child = spawn(npxBin, ['--yes', 'local-review'], {
     detached: true,
     stdio: 'ignore',
     env: process.env,
+  });
+  child.on('error', (err) => {
+    console.error(`Failed to auto-start Local Review via ${npxBin}:`, err.message);
   });
   child.unref();
 

@@ -22,6 +22,7 @@ Lives **outside** the Tools repo. Runs as a macOS LaunchAgent on **http://127.0.
 | **Plist** | `~/Library/LaunchAgents/com.tomusiakanton.stack-loop.plist` |
 | **URL** | **http://127.0.0.1:5630** |
 | **Logs** | `.state/launchd.out.log` / `.state/launchd.err.log` |
+| **PATH** | LaunchAgent `EnvironmentVariables.PATH` must include `~/.local/bin` + Homebrew (`/opt/homebrew/bin`). Bare `agent`/`claude`/`npx` under launchd otherwise die with `spawn … ENOENT`. Prefer absolute bins in `config.json` too. |
 
 ```bash
 # Start (or reload after editing the plist)
