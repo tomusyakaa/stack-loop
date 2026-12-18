@@ -4,7 +4,44 @@ const DEFAULT_RULES = `programing good practice
 alligned with https://brightlocal.atlassian.net/wiki/spaces/am/folder/4430856194/Backend
 logic is correct`;
 
+/** Browser-side last Rules text; preferred over /api/config on load. */
+const DEFAULT_RULES_STORAGE_KEY = 'stack-loop.defaultRules';
+
 const REVIEWER_LABEL = { cursor: 'Cursor', claude: 'Claude', codex: 'Codex' };
+
+function readStoredDefaultRules() {
+  try {
+    const raw = localStorage.getItem(DEFAULT_RULES_STORAGE_KEY);
+    return typeof raw === 'string' ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredDefaultRules(text) {
+  try {
+    localStorage.setItem(DEFAULT_RULES_STORAGE_KEY, text);
+  } catch {
+    /* private mode / quota — ignore */
+  }
+}
+
+/** Persist Rules as the default for next New review sessions (localStorage + config.json). */
+function saveDefaultRules(text, { syncServer = true } = {}) {
+  const rules = typeof text === 'string' ? text : '';
+  writeStoredDefaultRules(rules);
+  if (cfg && typeof cfg === 'object') cfg.defaultRules = rules;
+  if (!syncServer) return;
+  void fetch('/api/config', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ defaultRules: rules }),
+  }).catch(() => { /* offline / server restart — localStorage still holds it */ });
+}
+
+function currentRulesText() {
+  return els.rules?.value ?? '';
+}
 
 const els = {
   navNew: $('navNew'),
@@ -1292,6 +1329,8 @@ els.start.addEventListener('click', async () => {
 
   const ticketId = String(t.id).toUpperCase();
   const prNumber = Number(s.number);
+  const rules = currentRulesText();
+  saveDefaultRules(rules);
 
   els.start.disabled = true;
   if (els.startError) {
@@ -1311,7 +1350,7 @@ els.start.addEventListener('click', async () => {
         ticket: ticketId,
         number: prNumber,
         reviewers,
-        rules: els.rules.value,
+        rules,
       }),
     });
     let snap = {};
@@ -1373,6 +1412,9 @@ async function startFromPrLink() {
   const prUrl = String(els.prLink?.value ?? '').trim();
   if (!parsePrLinkInput(prUrl) || !reviewers.length) return;
 
+  const rules = currentRulesText() || cfg.defaultRules || DEFAULT_RULES;
+  saveDefaultRules(rules);
+
   if (els.startFromPr) els.startFromPr.disabled = true;
   if (els.prLinkError) {
     els.prLinkError.hidden = true;
@@ -1390,7 +1432,7 @@ async function startFromPrLink() {
       body: JSON.stringify({
         prUrl,
         reviewers,
-        rules: els.rules?.value || cfg.defaultRules || DEFAULT_RULES,
+        rules,
       }),
     });
     let snap = {};
@@ -1499,7 +1541,15 @@ if (cfg.defaultReviewer) {
     el.checked = el.value === cfg.defaultReviewer;
   });
 }
-els.rules.value = cfg.defaultRules ?? DEFAULT_RULES;
+// Prefer last Rules the user set (localStorage) over config.json / built-in fallback.
+const storedRules = readStoredDefaultRules();
+els.rules.value = storedRules ?? cfg.defaultRules ?? DEFAULT_RULES;
+els.rules?.addEventListener('blur', () => {
+  saveDefaultRules(currentRulesText());
+});
+els.rules?.addEventListener('change', () => {
+  saveDefaultRules(currentRulesText());
+});
 updateStartEnabled();
 
 await loadTickets();

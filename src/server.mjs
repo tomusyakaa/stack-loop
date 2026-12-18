@@ -31,7 +31,7 @@ function readBody(req) {
   });
 }
 
-export function createServer({ jobs, fixes, config }) {
+export function createServer({ jobs, fixes, config, configPath = null }) {
   const clients = new Set();
   /** Short TTL cache so switching slices / rail prefetch does not re-scan Local Review every time. */
   /** @type {Map<string, { at: number, payload: any }>} */
@@ -45,6 +45,25 @@ export function createServer({ jobs, fixes, config }) {
 
   jobs.on('state', (payload) => broadcast(payload));
   if (fixes) fixes.on('state', (payload) => broadcast({ ...payload, jobs: jobs.list() }));
+
+  function persistDefaultRules(nextRules) {
+    const rules = typeof nextRules === 'string' ? nextRules : '';
+    config.defaultRules = rules;
+    if (!configPath) {
+      return { defaultRules: rules, persisted: false };
+    }
+    let onDisk = {};
+    if (fs.existsSync(configPath)) {
+      try {
+        onDisk = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+      } catch {
+        onDisk = {};
+      }
+    }
+    onDisk.defaultRules = rules;
+    fs.writeFileSync(configPath, `${JSON.stringify(onDisk, null, 2)}\n`, 'utf8');
+    return { defaultRules: rules, persisted: true };
+  }
 
   return http.createServer(async (req, res) => {
     try {
@@ -72,6 +91,16 @@ export function createServer({ jobs, fixes, config }) {
           // Fix path permanently disabled — review only.
           fixers: [],
         });
+      }
+
+      if (url.pathname === '/api/config' && (req.method === 'POST' || req.method === 'PATCH')) {
+        const body = await readBody(req);
+        if (typeof body.defaultRules !== 'string') {
+          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ error: 'defaultRules string required' }));
+          return;
+        }
+        return json(res, persistDefaultRules(body.defaultRules));
       }
 
       if (url.pathname === '/api/tickets' && req.method === 'GET') {

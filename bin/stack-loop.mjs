@@ -109,7 +109,7 @@ const orphanKilled = cleanupOrphanReviewers({
 });
 const jobs = new JobManager(config);
 // FixRunner intentionally not wired — review only.
-const server = createServer({ jobs, fixes: null, config });
+const server = createServer({ jobs, fixes: null, config, configPath });
 
 server.listen(config.uiPort, '127.0.0.1', async () => {
   const list = await jobs.bootstrap();
