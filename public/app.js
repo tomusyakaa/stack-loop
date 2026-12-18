@@ -63,9 +63,6 @@ const els = {
   startStatus: $('startStatus'),
   startError: $('startError'),
   prLink: $('prLink'),
-  startFromPr: $('startFromPr'),
-  prLinkError: $('prLinkError'),
-  prLinkStatus: $('prLinkStatus'),
   activeTitle: $('activeTitle'),
   agentStatus: $('agentStatus'),
   stop: $('stop'),
@@ -551,15 +548,42 @@ function parsePrLinkInput(raw) {
   return null;
 }
 
+function canStartFromPrLink() {
+  return Boolean(parsePrLinkInput(els.prLink?.value) && selectedReviewers().length);
+}
+
+function canStartFromSlice() {
+  return Boolean(selectedTicket() && selectedSlice() && selectedReviewers().length);
+}
+
 function updateStartEnabled() {
-  const reviewers = selectedReviewers();
-  const n = reviewers.length;
-  const ok = Boolean(selectedSlice() && n);
+  const n = selectedReviewers().length;
+  const ok = canStartFromPrLink() || canStartFromSlice();
   els.start.disabled = !ok;
   els.start.textContent = n > 1 ? `Start ${n} reviews` : 'Start review';
-  if (els.startFromPr) {
-    els.startFromPr.disabled = !(parsePrLinkInput(els.prLink?.value) && n);
+}
+
+function clearStartFeedback() {
+  if (els.startError) {
+    els.startError.hidden = true;
+    els.startError.textContent = '';
   }
+  if (els.startStatus) {
+    els.startStatus.hidden = true;
+    els.startStatus.textContent = '';
+  }
+}
+
+function showStartStatus(text) {
+  if (!els.startStatus) return;
+  els.startStatus.hidden = !text;
+  els.startStatus.textContent = text || '';
+}
+
+function showStartError(text) {
+  if (!els.startError) return;
+  els.startError.hidden = !text;
+  els.startError.textContent = text || '';
 }
 
 /**
@@ -1005,7 +1029,7 @@ function renderReview() {
   els.round.textContent = String(Math.max(...jobs.map((j) => j.round ?? 0)));
   els.open.textContent = String(openSum);
 
-  const err = jobs.map((j) => j.lastError).filter(Boolean).join(' | ');
+  const err = [...new Set(jobs.map((j) => j.lastError).filter(Boolean))].join(' · ');
   els.error.hidden = !err;
   els.error.textContent = err;
   els.ready.hidden = !jobs.every((j) => j.phase === 'ready');
@@ -1321,37 +1345,43 @@ function mergeJobs(incoming) {
   jobList = [...byId.values()].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
 }
 
-els.start.addEventListener('click', async () => {
-  const s = selectedSlice();
-  const t = selectedTicket();
+async function startReview() {
   const reviewers = selectedReviewers();
-  if (!s || !t || !reviewers.length) return;
+  if (!reviewers.length) return;
 
-  const ticketId = String(t.id).toUpperCase();
-  const prNumber = Number(s.number);
-  const rules = currentRulesText();
+  const fromPr = canStartFromPrLink();
+  const fromSlice = canStartFromSlice();
+  if (!fromPr && !fromSlice) return;
+
+  const rules = currentRulesText() || cfg.defaultRules || DEFAULT_RULES;
   saveDefaultRules(rules);
 
   els.start.disabled = true;
-  if (els.startError) {
-    els.startError.hidden = true;
-    els.startError.textContent = '';
-  }
-  if (els.startStatus) {
-    els.startStatus.hidden = false;
-    els.startStatus.textContent = `Starting ${reviewers.length} review${reviewers.length === 1 ? '' : 's'}…`;
-  }
+  clearStartFeedback();
+  showStartStatus(
+    fromPr
+      ? `Resolving PR and starting ${reviewers.length} review${reviewers.length === 1 ? '' : 's'}…`
+      : `Starting ${reviewers.length} review${reviewers.length === 1 ? '' : 's'}…`,
+  );
 
   try {
+    const body = fromPr
+      ? {
+        prUrl: String(els.prLink?.value ?? '').trim(),
+        reviewers,
+        rules,
+      }
+      : {
+        ticket: String(selectedTicket().id).toUpperCase(),
+        number: Number(selectedSlice().number),
+        reviewers,
+        rules,
+      };
+
     const res = await fetch('/api/start', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        ticket: ticketId,
-        number: prNumber,
-        reviewers,
-        rules,
-      }),
+      body: JSON.stringify(body),
     });
     let snap = {};
     try {
@@ -1363,128 +1393,52 @@ els.start.addEventListener('click', async () => {
       throw new Error(snap.error || `Start failed (HTTP ${res.status})`);
     }
 
+    const ticketId = fromPr
+      ? String(snap.ticket || '').toUpperCase()
+      : String(selectedTicket().id).toUpperCase();
+    const prNumber = fromPr
+      ? Number(snap.number)
+      : Number(selectedSlice().number);
+    if (!ticketId || !Number.isFinite(prNumber)) {
+      throw new Error(fromPr
+        ? 'Server did not return ticket/PR for that link'
+        : 'Missing ticket/PR for start');
+    }
+
     const result = await applyStartResponse(snap, { ticketId, prNumber });
     if (result.allSkipped) {
-      if (els.startError) {
-        els.startError.hidden = false;
-        els.startError.textContent = result.skipMsg;
-      }
+      showStartError(result.skipMsg);
+      showStartStatus(result.skipMsg);
       if (els.error) {
         els.error.hidden = false;
         els.error.textContent = result.skipMsg;
-      }
-      if (els.startStatus) {
-        els.startStatus.hidden = false;
-        els.startStatus.textContent = result.skipMsg;
       }
       return;
     }
 
     if (result.skipped?.length) {
+      showStartStatus(result.skipMsg);
       if (els.error) {
         els.error.hidden = false;
         els.error.textContent = result.skipMsg;
       }
-      if (els.startStatus) {
-        els.startStatus.hidden = false;
-        els.startStatus.textContent = result.skipMsg;
-      }
-    } else if (els.startStatus) {
-      els.startStatus.hidden = true;
-      els.startStatus.textContent = '';
+    } else {
+      showStartStatus('');
     }
   } catch (err) {
-    if (els.startError) {
-      els.startError.hidden = false;
-      els.startError.textContent = err instanceof Error ? err.message : String(err);
-    }
-    if (els.startStatus) {
-      els.startStatus.hidden = true;
-      els.startStatus.textContent = '';
-    }
-  } finally {
-    updateStartEnabled();
-  }
-});
-
-async function startFromPrLink() {
-  const reviewers = selectedReviewers();
-  const prUrl = String(els.prLink?.value ?? '').trim();
-  if (!parsePrLinkInput(prUrl) || !reviewers.length) return;
-
-  const rules = currentRulesText() || cfg.defaultRules || DEFAULT_RULES;
-  saveDefaultRules(rules);
-
-  if (els.startFromPr) els.startFromPr.disabled = true;
-  if (els.prLinkError) {
-    els.prLinkError.hidden = true;
-    els.prLinkError.textContent = '';
-  }
-  if (els.prLinkStatus) {
-    els.prLinkStatus.hidden = false;
-    els.prLinkStatus.textContent = `Resolving PR and starting ${reviewers.length} review${reviewers.length === 1 ? '' : 's'}…`;
-  }
-
-  try {
-    const res = await fetch('/api/start', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        prUrl,
-        reviewers,
-        rules,
-      }),
-    });
-    let snap = {};
-    try {
-      snap = await res.json();
-    } catch {
-      snap = {};
-    }
-    if (!res.ok) {
-      throw new Error(snap.error || `Start failed (HTTP ${res.status})`);
-    }
-
-    const ticketId = String(snap.ticket || '').toUpperCase();
-    const prNumber = Number(snap.number);
-    if (!ticketId || !Number.isFinite(prNumber)) {
-      throw new Error('Server did not return ticket/PR for that link');
-    }
-
-    const result = await applyStartResponse(snap, { ticketId, prNumber });
-    if (result.allSkipped) {
-      if (els.prLinkError) {
-        els.prLinkError.hidden = false;
-        els.prLinkError.textContent = result.skipMsg;
-      }
-      if (els.error) {
-        els.error.hidden = false;
-        els.error.textContent = result.skipMsg;
-      }
-    } else if (els.prLinkStatus) {
-      els.prLinkStatus.hidden = true;
-      els.prLinkStatus.textContent = '';
-    }
-  } catch (err) {
-    if (els.prLinkError) {
-      els.prLinkError.hidden = false;
-      els.prLinkError.textContent = err instanceof Error ? err.message : String(err);
-    }
-    if (els.prLinkStatus) {
-      els.prLinkStatus.hidden = true;
-      els.prLinkStatus.textContent = '';
-    }
+    showStartStatus('');
+    showStartError(err instanceof Error ? err.message : String(err));
   } finally {
     updateStartEnabled();
   }
 }
 
-els.startFromPr?.addEventListener('click', () => void startFromPrLink());
+els.start.addEventListener('click', () => void startReview());
 els.prLink?.addEventListener('input', () => updateStartEnabled());
 els.prLink?.addEventListener('keydown', (ev) => {
   if (ev.key === 'Enter') {
     ev.preventDefault();
-    void startFromPrLink();
+    void startReview();
   }
 });
 

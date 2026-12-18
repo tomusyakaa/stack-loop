@@ -6,13 +6,13 @@ Lives **outside** the Tools repo. Runs as a macOS LaunchAgent on **http://127.0.
 
 ## How it works
 
-1. **Pick a ticket** — filter/select from the Tools worktree stack
-2. **Pick a slice** — choose the PR/slice to review
-3. **Pick reviewers** — Cursor, Claude, and/or Codex
-4. **Start** — agents run review-only (no file edits, no git mutations)
-5. **Findings** — show in Stack Loop tabs + Local Review; you own all fixes
+1. **New review** — paste a PR link, or filter a ticket and pick a slice
+2. **Rules** — last rules become the default for the next session
+3. **Reviewers** — Cursor, Claude, and/or Codex
+4. **Start** — one big green button when a source is ready (disabled until then)
+5. **Findings** — open/all tabs, select/copy, re-run a reviewer from the rail
 
-![How Stack Loop works — click-through: filter ticket → pick slice → reviewers → open findings across stacked slices](docs/how-it-works.gif)
+![How Stack Loop works — New review → green Start → findings across stacked slices](docs/how-it-works.gif)
 
 ## Run (LaunchAgent — survives quitting Cursor/Grok)
 

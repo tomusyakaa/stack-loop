@@ -31,7 +31,7 @@
           </header>
 
           <section class="card pr-link-card">
-            <label for="prLink">Start from PR link</label>
+            <label for="prLink">PR link</label>
             <div class="pr-link-row">
               <input
                 id="prLink"
@@ -40,11 +40,8 @@
                 autocomplete="off"
                 spellcheck="false"
               />
-              <button id="startFromPr" type="button" disabled>Start</button>
             </div>
-            <p class="muted pr-link-hint">Paste a GitHub PR URL or number · uses reviewers and rules below</p>
-            <p id="prLinkError" class="error" hidden></p>
-            <p id="prLinkStatus" class="muted" hidden></p>
+            <p class="muted pr-link-hint">Paste a GitHub PR URL or number — or pick a ticket/slice below</p>
           </section>
 
           <section class="card pickers">
@@ -73,9 +70,9 @@
             <label for="rules">Rules</label>
             <textarea id="rules" rows="4" spellcheck="false"></textarea>
             <div class="slice-actions">
-              <button id="start" type="button" disabled>Start reviews</button>
-              <span id="startStatus" class="muted" hidden></span>
+              <button id="start" type="button" class="start-btn" disabled>Start review</button>
             </div>
+            <p id="startStatus" class="muted" hidden></p>
             <p id="startError" class="error" hidden></p>
           </section>
         </section>

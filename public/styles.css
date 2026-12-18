@@ -439,11 +439,6 @@ h2 {
   font: inherit;
 }
 
-.pr-link-row button {
-  flex-shrink: 0;
-  font-weight: 700;
-}
-
 .pr-link-hint {
   margin: 6px 0 0;
   font-size: 11px;
@@ -548,8 +543,36 @@ textarea {
   align-items: center;
 }
 
+.slice-actions {
+  margin-top: 10px;
+}
+
 .row {
   justify-content: space-between;
+}
+
+.start-btn {
+  width: 100%;
+  padding: 12px 16px;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.start-btn:not(:disabled) {
+  background: var(--ok);
+  color: #ffffff;
+  border-color: #004000 #002000 #002000 #004000;
+  text-shadow: none;
+}
+
+.start-btn:not(:disabled):hover {
+  background: #009000;
+}
+
+.start-btn:not(:disabled):active {
+  border-color: #002000 #004000 #004000 #002000;
+  padding: 13px 15px 11px 17px;
 }
 
 button,
@@ -587,8 +610,6 @@ button:disabled {
   text-shadow: 1px 1px 0 var(--line-hi);
   cursor: not-allowed;
 }
-
-#start:not(:disabled) { font-weight: 700; }
 
 .findings-select-bar .btn-primary { font-weight: 700; }
 

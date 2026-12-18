@@ -31,9 +31,44 @@ function ensureRef(repoPath, ref) {
   }
 }
 
+function tryFetch(repoPath, refspecs) {
+  try {
+    run('git', ['fetch', 'origin', ...refspecs, '--quiet'], repoPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function commitCount(repoPath, base, branch) {
   const out = run('git', ['rev-list', '--count', `${base}..${branch}`], repoPath);
   return Number(out) || 0;
+}
+
+/** Real GitHub PRs only — local synthetic slice numbers start at 800000. */
+function isGithubPrNumber(n) {
+  const num = Number(n);
+  return Number.isFinite(num) && num > 0 && num < 800_000;
+}
+
+/**
+ * Resolve the tip to review. Prefer refs/pull/N/head so a deleted/renamed
+ * head branch still works while the PR exists.
+ */
+function resolveHeadRef(repoPath, slice) {
+  if (isGithubPrNumber(slice.number)) {
+    const pullRef = `refs/stack-loop/pr-${Number(slice.number)}`;
+    if (tryFetch(repoPath, [`+pull/${Number(slice.number)}/head:${pullRef}`])) {
+      return pullRef;
+    }
+    try {
+      run('git', ['rev-parse', '--verify', pullRef], repoPath);
+      return pullRef;
+    } catch {
+      /* named branch fallback */
+    }
+  }
+  return ensureRef(repoPath, slice.head);
 }
 
 function writeProjectYaml({ home, slug, title, repoPath, repoName, branch, base }) {
@@ -89,22 +124,26 @@ export async function bootstrapSlice({ config, slice, ticketId, jobId }) {
     ?? process.env.LOCAL_REVIEW_HOME
     ?? path.join(os.homedir(), '.local-review');
 
-  // Fetch latest refs so base/head resolve
-  try {
-    run('git', ['fetch', 'origin', slice.head, slice.base, '--quiet'], repoPath);
-  } catch {
-    try {
-      run('git', ['fetch', 'origin', '--quiet'], repoPath);
-    } catch {
-      /* offline / already have refs */
-    }
+  // Refresh base; head prefers pull/N/head (see resolveHeadRef).
+  if (!tryFetch(repoPath, [slice.base].filter(Boolean))) {
+    tryFetch(repoPath, []); // best-effort full fetch when named base is gone
   }
 
-  const branch = ensureRef(repoPath, slice.head);
+  const branch = resolveHeadRef(repoPath, slice);
   const base = ensureRef(repoPath, slice.base);
   const count = commitCount(repoPath, base, branch);
   if (count === 0) {
-    throw new Error(`Slice #${slice.number} has no commits between ${slice.base}..${slice.head}`);
+    let behind = 0;
+    try {
+      behind = commitCount(repoPath, branch, base);
+    } catch {
+      /* ignore */
+    }
+    const range = `${slice.base}..${slice.head}`;
+    const why = behind > 0
+      ? `Head is already contained in its base (${behind} newer commit${behind === 1 ? '' : 's'} on base) — this slice was likely merged. Pick a newer open slice.`
+      : `Empty range ${range}.`;
+    throw new Error(`Slice #${slice.number}: no commits to review. ${why}`);
   }
 
   const slug = slugify(`${ticketId}-pr-${slice.number}${jobId ? `-${jobId}` : ''}`);
