@@ -25,6 +25,10 @@ const els = {
   start: $('start'),
   startStatus: $('startStatus'),
   startError: $('startError'),
+  prLink: $('prLink'),
+  startFromPr: $('startFromPr'),
+  prLinkError: $('prLinkError'),
+  prLinkStatus: $('prLinkStatus'),
   activeTitle: $('activeTitle'),
   agentStatus: $('agentStatus'),
   stop: $('stop'),
@@ -500,21 +504,77 @@ async function rerunReviewer(reviewer, slice) {
 
 const ALLOWED_UI_REVIEWERS = new Set(['cursor', 'claude', 'codex']);
 
+function parsePrLinkInput(raw) {
+  const s = String(raw ?? '').trim();
+  if (!s) return null;
+  const fromUrl = s.match(/github\.com\/[^/\s]+\/[^/\s]+\/pull\/(\d+)/i);
+  if (fromUrl) return Number(fromUrl[1]);
+  const bare = s.match(/^#?(\d{1,7})$/);
+  if (bare) return Number(bare[1]);
+  return null;
+}
+
 function updateStartEnabled() {
-  const ok = Boolean(selectedSlice() && selectedReviewers().length);
+  const reviewers = selectedReviewers();
+  const n = reviewers.length;
+  const ok = Boolean(selectedSlice() && n);
   els.start.disabled = !ok;
-  const n = selectedReviewers().length;
   els.start.textContent = n > 1 ? `Start ${n} reviews` : 'Start review';
+  if (els.startFromPr) {
+    els.startFromPr.disabled = !(parsePrLinkInput(els.prLink?.value) && n);
+  }
+}
+
+/**
+ * Shared post-/api/start navigation for picker + PR-link flows.
+ * @returns {Promise<boolean>} true when navigation happened
+ */
+async function applyStartResponse(snap, { ticketId, prNumber }) {
+  const nextView = viewForSlice(ticketId, prNumber);
+  const created = Array.isArray(snap.created) ? snap.created : [];
+  const skipped = Array.isArray(snap.skipped) ? snap.skipped : [];
+  const skipMsg = snap.message
+    || (skipped.length
+      ? `Already running: ${skipped.map((x) => REVIEWER_LABEL[x.reviewer] || x.reviewer).join(', ')} — use Re-run`
+      : '');
+
+  if (Array.isArray(snap.jobs) && snap.jobs.length) {
+    mergeJobs(snap.jobs);
+  } else {
+    const jobsRes = await fetch('/api/jobs').then((r) => r.json());
+    jobList = jobsRes.jobs ?? jobList;
+  }
+
+  if (!created.length && skipped.length) {
+    view = nextView;
+    applyJobs(jobList);
+    showView(nextView);
+    return { ok: true, skipMsg, allSkipped: true };
+  }
+
+  view = nextView;
+  applyJobs(jobList);
+  if (!jobsInView().length) {
+    els.controlPanel.hidden = true;
+    els.reviewPanel.hidden = false;
+    els.navNew.classList.remove('active');
+    els.activeTitle.textContent = `${ticketId} · #${prNumber}`;
+    renderJobs();
+  } else {
+    showView(nextView);
+  }
+  return { ok: true, skipMsg, allSkipped: false, skipped };
 }
 
 function paintSliceMeta() {
   const s = selectedSlice();
-  els.sliceBlock.hidden = !s;
   updateStartEnabled();
   if (!s) {
+    els.sliceMeta.hidden = true;
     els.sliceMeta.textContent = '';
     return;
   }
+  els.sliceMeta.hidden = false;
   els.sliceMeta.innerHTML = `${escapeHtml(s.title)} · <code>${escapeHtml(s.base)}</code> → <code>${escapeHtml(s.head)}</code>`;
 }
 
@@ -542,7 +602,13 @@ function fillSlices() {
   const t = selectedTicket();
   const prev = els.slice.value;
   if (!t) {
-    els.slice.innerHTML = '';
+    els.slice.innerHTML = '<option value="">Select a ticket</option>';
+    els.slice.disabled = true;
+    paintSliceMeta();
+    return;
+  }
+  if (!t.slices.length) {
+    els.slice.innerHTML = '<option value="">No open slices for this ticket</option>';
     els.slice.disabled = true;
     paintSliceMeta();
     return;
@@ -1226,7 +1292,6 @@ els.start.addEventListener('click', async () => {
 
   const ticketId = String(t.id).toUpperCase();
   const prNumber = Number(s.number);
-  const nextView = viewForSlice(ticketId, prNumber);
 
   els.start.disabled = true;
   if (els.startError) {
@@ -1259,62 +1324,31 @@ els.start.addEventListener('click', async () => {
       throw new Error(snap.error || `Start failed (HTTP ${res.status})`);
     }
 
-    const created = Array.isArray(snap.created) ? snap.created : [];
-    const skipped = Array.isArray(snap.skipped) ? snap.skipped : [];
-    const skipMsg = snap.message
-      || (skipped.length
-        ? `Already running: ${skipped.map((x) => REVIEWER_LABEL[x.reviewer] || x.reviewer).join(', ')} — use Re-run`
-        : '');
-
-    if (Array.isArray(snap.jobs) && snap.jobs.length) {
-      mergeJobs(snap.jobs);
-    } else {
-      const jobsRes = await fetch('/api/jobs').then((r) => r.json());
-      jobList = jobsRes.jobs ?? jobList;
-    }
-
-    // All skipped: do not pretend success — go to existing slice + show message.
-    if (!created.length && skipped.length) {
-      view = nextView;
-      applyJobs(jobList);
-      showView(nextView);
+    const result = await applyStartResponse(snap, { ticketId, prNumber });
+    if (result.allSkipped) {
       if (els.startError) {
         els.startError.hidden = false;
-        els.startError.textContent = skipMsg;
+        els.startError.textContent = result.skipMsg;
       }
       if (els.error) {
         els.error.hidden = false;
-        els.error.textContent = skipMsg;
+        els.error.textContent = result.skipMsg;
       }
       if (els.startStatus) {
         els.startStatus.hidden = false;
-        els.startStatus.textContent = skipMsg;
+        els.startStatus.textContent = result.skipMsg;
       }
       return;
     }
 
-    // Navigate using the known slice key even if SSE races with empty meta.
-    view = nextView;
-    applyJobs(jobList);
-    if (!jobsInView().length) {
-      // Keep the review shell visible; bootstrap may still be attaching meta.
-      els.controlPanel.hidden = true;
-      els.reviewPanel.hidden = false;
-      els.navNew.classList.remove('active');
-      els.activeTitle.textContent = `${ticketId} · #${prNumber}`;
-      renderJobs();
-    } else {
-      showView(nextView);
-    }
-
-    if (skipped.length) {
+    if (result.skipped?.length) {
       if (els.error) {
         els.error.hidden = false;
-        els.error.textContent = skipMsg;
+        els.error.textContent = result.skipMsg;
       }
       if (els.startStatus) {
         els.startStatus.hidden = false;
-        els.startStatus.textContent = skipMsg;
+        els.startStatus.textContent = result.skipMsg;
       }
     } else if (els.startStatus) {
       els.startStatus.hidden = true;
@@ -1331,6 +1365,84 @@ els.start.addEventListener('click', async () => {
     }
   } finally {
     updateStartEnabled();
+  }
+});
+
+async function startFromPrLink() {
+  const reviewers = selectedReviewers();
+  const prUrl = String(els.prLink?.value ?? '').trim();
+  if (!parsePrLinkInput(prUrl) || !reviewers.length) return;
+
+  if (els.startFromPr) els.startFromPr.disabled = true;
+  if (els.prLinkError) {
+    els.prLinkError.hidden = true;
+    els.prLinkError.textContent = '';
+  }
+  if (els.prLinkStatus) {
+    els.prLinkStatus.hidden = false;
+    els.prLinkStatus.textContent = `Resolving PR and starting ${reviewers.length} review${reviewers.length === 1 ? '' : 's'}…`;
+  }
+
+  try {
+    const res = await fetch('/api/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        prUrl,
+        reviewers,
+        rules: els.rules?.value || cfg.defaultRules || DEFAULT_RULES,
+      }),
+    });
+    let snap = {};
+    try {
+      snap = await res.json();
+    } catch {
+      snap = {};
+    }
+    if (!res.ok) {
+      throw new Error(snap.error || `Start failed (HTTP ${res.status})`);
+    }
+
+    const ticketId = String(snap.ticket || '').toUpperCase();
+    const prNumber = Number(snap.number);
+    if (!ticketId || !Number.isFinite(prNumber)) {
+      throw new Error('Server did not return ticket/PR for that link');
+    }
+
+    const result = await applyStartResponse(snap, { ticketId, prNumber });
+    if (result.allSkipped) {
+      if (els.prLinkError) {
+        els.prLinkError.hidden = false;
+        els.prLinkError.textContent = result.skipMsg;
+      }
+      if (els.error) {
+        els.error.hidden = false;
+        els.error.textContent = result.skipMsg;
+      }
+    } else if (els.prLinkStatus) {
+      els.prLinkStatus.hidden = true;
+      els.prLinkStatus.textContent = '';
+    }
+  } catch (err) {
+    if (els.prLinkError) {
+      els.prLinkError.hidden = false;
+      els.prLinkError.textContent = err instanceof Error ? err.message : String(err);
+    }
+    if (els.prLinkStatus) {
+      els.prLinkStatus.hidden = true;
+      els.prLinkStatus.textContent = '';
+    }
+  } finally {
+    updateStartEnabled();
+  }
+}
+
+els.startFromPr?.addEventListener('click', () => void startFromPrLink());
+els.prLink?.addEventListener('input', () => updateStartEnabled());
+els.prLink?.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter') {
+    ev.preventDefault();
+    void startFromPrLink();
   }
 });
 

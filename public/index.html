@@ -22,15 +22,32 @@
 
       <main class="main">
         <!-- CONTROL PANEL -->
-        <section id="controlPanel">
-          <header class="top">
+        <section id="controlPanel" class="stack">
+          <header class="page-head">
             <div>
               <p class="eyebrow">Control</p>
               <h1>New review</h1>
             </div>
           </header>
 
-          <section class="panel pickers">
+          <section class="card pr-link-card">
+            <label for="prLink">Start from PR link</label>
+            <div class="pr-link-row">
+              <input
+                id="prLink"
+                type="text"
+                placeholder="https://github.com/BrightLocal/Tools/pull/30156"
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <button id="startFromPr" type="button" disabled>Start</button>
+            </div>
+            <p class="muted pr-link-hint">Paste a GitHub PR URL or number · uses reviewers and rules below</p>
+            <p id="prLinkError" class="error" hidden></p>
+            <p id="prLinkStatus" class="muted" hidden></p>
+          </section>
+
+          <section class="card pickers">
             <p id="ticketsWarning" class="muted" hidden></p>
             <div class="picker">
               <label for="ticketFilter">Ticket</label>
@@ -51,8 +68,8 @@
             </div>
           </section>
 
-          <section id="sliceBlock" class="panel" hidden>
-            <p id="sliceMeta" class="slice-meta"></p>
+          <section id="sliceBlock" class="card">
+            <p id="sliceMeta" class="slice-meta" hidden></p>
             <label for="rules">Rules</label>
             <textarea id="rules" rows="4" spellcheck="false"></textarea>
             <div class="slice-actions">
@@ -63,12 +80,17 @@
           </section>
         </section>
 
-        <!-- REVIEW VIEW — findings first -->
-        <section id="reviewPanel" hidden>
-          <header class="top">
+        <!-- REVIEW VIEW — findings only; status lives under Details -->
+        <section id="reviewPanel" hidden class="stack">
+          <header class="page-head">
             <div>
               <p class="eyebrow">Review</p>
               <h1 id="activeTitle">—</h1>
+              <p class="page-meta">
+                <span>open <b id="open">—</b></span>
+                <span id="findingsCount" class="muted"></span>
+                <span id="ready" class="ready" hidden>Ready</span>
+              </p>
             </div>
             <div class="actions">
               <button id="refreshFindings" type="button" class="ghost" title="Refresh findings">↻</button>
@@ -77,20 +99,11 @@
             </div>
           </header>
 
-          <div id="agentStatus" class="agent-status" aria-label="Reviewers"></div>
-          <div class="stats compact bar">
-            <span><b id="phase">idle</b></span>
-            <span id="turn">human</span>
-            <span>r<span id="round">0</span></span>
-            <span>open <span id="open">—</span></span>
-            <span id="findingsCount" class="muted"></span>
-          </div>
           <p id="error" class="error" hidden></p>
           <p id="agentError" class="error" hidden></p>
-          <p id="ready" class="ready" hidden>Ready</p>
 
-          <section class="panel findings-panel">
-            <div class="row">
+          <section class="card findings-card">
+            <div class="card-toolbar">
               <h2>Findings</h2>
               <div class="findings-filters tab-bar" role="tablist" aria-label="Findings status">
                 <button type="button" class="tab filt active" data-filt="open" role="tab" aria-selected="true">Open</button>
@@ -107,8 +120,14 @@
             <ul id="findings" class="findings"></ul>
           </section>
 
-          <details class="panel meta-details">
-            <summary>Details</summary>
+          <details class="card meta-details">
+            <summary>Status &amp; details</summary>
+            <div id="agentStatus" class="agent-status" aria-label="Reviewers"></div>
+            <div class="stats compact bar">
+              <span><b id="phase">idle</b></span>
+              <span id="turn">human</span>
+              <span>r<span id="round">0</span></span>
+            </div>
             <dl class="meta" id="meta"></dl>
             <ol id="history" class="history"></ol>
             <p class="muted tiny-link"><a id="lrProject" href="#" target="_blank" rel="noreferrer">Local Review (optional)</a></p>

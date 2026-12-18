@@ -19,13 +19,13 @@ function ghEnv() {
   return env;
 }
 
-function ghJson(args, repoPath) {
+function ghJson(args, repoPath, { timeout = 5_000 } = {}) {
   const out = execFileSync('gh', args, {
     cwd: repoPath,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
     env: ghEnv(),
-    timeout: 5_000,
+    timeout,
   });
   return JSON.parse(out || '[]');
 }
@@ -347,11 +347,104 @@ function orderSlices(slices) {
   return ordered;
 }
 
-export function findSlice({ repoPath, ticket, number }) {
-  const { tickets } = listTicketsAndSlices({ repoPath });
-  const t = tickets.find((x) => x.id === String(ticket).toUpperCase());
-  if (!t) throw new Error(`Ticket ${ticket} not found in open PRs / local branches`);
-  const slice = t.slices.find((s) => s.number === Number(number));
-  if (!slice) throw new Error(`PR/slice #${number} not found under ${ticket}`);
-  return { ticket: t, slice };
+/**
+ * Accept a GitHub PR URL (`…/pull/30156`) or bare/`#` number.
+ * @returns {number|null}
+ */
+export function parsePrInput(input) {
+  const s = String(input ?? '').trim();
+  if (!s) return null;
+  const fromUrl = s.match(/github\.com\/[^/\s]+\/[^/\s]+\/pull\/(\d+)/i);
+  if (fromUrl) return Number(fromUrl[1]);
+  const bare = s.match(/^#?(\d{1,7})$/);
+  if (bare) return Number(bare[1]);
+  return null;
+}
+
+function sliceFromGhPr(pr) {
+  const meta = sliceMeta(pr);
+  return {
+    number: pr.number,
+    title: pr.title,
+    head: pr.headRefName,
+    base: pr.baseRefName,
+    isDraft: pr.isDraft === true,
+    url: pr.url ?? null,
+    updatedAt: pr.updatedAt ?? null,
+    sliceIndex: meta.index,
+    sliceTotal: meta.total,
+    label: meta.index != null
+      ? `Slice ${meta.index}/${meta.total ?? '?'} · #${pr.number}`
+      : `#${pr.number} · ${pr.headRefName}`,
+    source: 'gh-view',
+  };
+}
+
+/**
+ * Resolve one PR via `gh pr view` (works even when it's outside the open-list window).
+ * @returns {{ ticket: string, slice: object }}
+ */
+export function fetchPrSlice({ repoPath, repo = 'BrightLocal/Tools', number }) {
+  const n = Number(number);
+  if (!Number.isFinite(n) || n < 1) {
+    throw new Error(`invalid PR number: ${number}`);
+  }
+  let pr;
+  try {
+    pr = ghJson([
+      'pr', 'view', String(n),
+      '--repo', repo,
+      '--json', 'number,title,headRefName,baseRefName,isDraft,url,updatedAt',
+    ], repoPath, { timeout: 20_000 });
+  } catch (err) {
+    throw new Error(`gh pr view #${n} failed (${shortErr(err)})`);
+  }
+  if (!pr || typeof pr !== 'object' || pr.number == null) {
+    throw new Error(`PR #${n} not found`);
+  }
+  const ticket = ticketFromPr(pr);
+  if (!ticket) {
+    throw new Error(`No ticket (BI-/AM-/CE-/BE-) in PR #${n} title or branch`);
+  }
+  return { ticket, slice: sliceFromGhPr(pr) };
+}
+
+/**
+ * Resolve ticket + slice from a pasted PR URL / number.
+ * @returns {{ ticket: string, number: number, slice: object }}
+ */
+export function resolvePrLink({ repoPath, repo = 'BrightLocal/Tools', input }) {
+  const number = parsePrInput(input);
+  if (!number) {
+    throw new Error('Paste a GitHub PR URL or number (e.g. …/pull/30156 or 30156)');
+  }
+  const { ticket, slice } = fetchPrSlice({ repoPath, repo, number });
+  return { ticket, number: slice.number, slice };
+}
+
+export function findSlice({ repoPath, ticket, number, repo = 'BrightLocal/Tools' }) {
+  const ticketId = String(ticket).toUpperCase();
+  const prNumber = Number(number);
+
+  try {
+    const { tickets } = listTicketsAndSlices({ repoPath, repo });
+    const t = tickets.find((x) => x.id === ticketId);
+    if (t) {
+      const slice = t.slices.find((s) => s.number === prNumber);
+      if (slice) return { ticket: t, slice };
+    }
+  } catch {
+    /* fall through to gh pr view */
+  }
+
+  const resolved = fetchPrSlice({ repoPath, repo, number: prNumber });
+  if (resolved.ticket !== ticketId) {
+    throw new Error(
+      `PR #${prNumber} belongs to ${resolved.ticket}, not ${ticketId}`,
+    );
+  }
+  return {
+    ticket: { id: resolved.ticket, slices: [resolved.slice], title: resolved.ticket },
+    slice: resolved.slice,
+  };
 }

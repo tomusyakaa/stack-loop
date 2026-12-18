@@ -91,16 +91,33 @@ export function createServer({ jobs, fixes, config }) {
       if (url.pathname === '/api/start' && req.method === 'POST') {
         const body = await readBody(req);
         try {
+          let ticket = body.ticket;
+          let number = body.number;
+          const prInput = body.prUrl ?? body.url ?? body.pr ?? null;
+          if (prInput && (!ticket || number == null || number === '')) {
+            const { resolvePrLink } = await import('./tickets.mjs');
+            const resolved = resolvePrLink({
+              repoPath: config.repoPath,
+              repo: config.repo ?? 'BrightLocal/Tools',
+              input: prInput,
+            });
+            ticket = resolved.ticket;
+            number = resolved.number;
+          }
           const result = await jobs.start({
-            ticket: body.ticket,
-            number: body.number,
+            ticket,
+            number,
             reviewer: body.reviewer,
             reviewers: body.reviewers,
             rules: body.rules,
           });
           broadcast({ type: 'jobs', jobs: jobs.list() });
           // 200 even when all skipped — UI uses created/skipped (not a hard failure).
-          return json(res, result);
+          return json(res, {
+            ...result,
+            ticket,
+            number: Number(number),
+          });
         } catch (err) {
           res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
           res.end(JSON.stringify({
